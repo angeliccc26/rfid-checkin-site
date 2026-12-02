@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFID Check-ins</title>
+<style>
+  :root { --bg:#f4f6f8; --card:#fff; --text:#1b1f24; --muted:#6b7380; --line:#e1e5ea; --ok:#17703f; --okbg:#e2f4e9; --bad:#b3261e; --badbg:#fbe8e6; --info:#1f4fb8; --infobg:#e6edfb; --accent:#2457d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#13161a; --card:#1c2026; --text:#e8ebef; --muted:#96a0ac; --line:#2c323a; --ok:#5ad08a; --okbg:#16301f; --bad:#ff8a80; --badbg:#3a1e1b; --info:#8fb0ff; --infobg:#1b2740; --accent:#7ea2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:760px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.3rem; margin:0 0 4px; }
+  .muted { color:var(--muted); font-size:.85rem; }
+  .bar { display:flex; gap:8px; margin:14px 0; }
+  input { flex:1; min-width:0; font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  button { font:inherit; border:0; border-radius:8px; padding:8px 14px; background:var(--accent); color:#fff; cursor:pointer; }
+  .item { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .who { font-weight:600; }
+  .badge { font-size:.78rem; font-weight:600; padding:2px 9px; border-radius:99px; white-space:nowrap; }
+  .check_in { background:var(--okbg); color:var(--ok); }
+  .return { background:var(--infobg); color:var(--info); }
+  .denied { background:var(--badbg); color:var(--bad); }
+  .empty { color:var(--muted); text-align:center; padding:20px; }
+  #msg { min-height:1.2em; font-size:.9rem; color:var(--bad); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RFID Check-ins</h1>
+  <div class="muted">Times shown in Philippine time</div>
+  <div class="bar">
+    <input id="key" type="password" placeholder="Dashboard key" autocomplete="off">
+    <button id="go">Load</button>
+  </div>
+  <div id="msg" role="status"></div>
+  <div id="list"></div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const labels = { check_in: "Checked in", return: "Returned", denied: "Denied" };
+  const fmt = new Intl.DateTimeFormat("en-PH", {
+    timeZone: "Asia/Manila", year: "numeric", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true,
+  });
+  let timer = null;
+
+  try { $("key").value = localStorage.getItem("dashKey") || ""; } catch (e) {}
+
+  async function load() {
+    const key = $("key").value;
+    if (!key) return;
+    try { localStorage.setItem("dashKey", key); } catch (e) {}
+    try {
+      const r = await fetch("/api/checkins", { headers: { "x-dashboard-key": key } });
+      if (r.status === 401) { $("msg").textContent = "Wrong dashboard key"; return; }
+      if (!r.ok) { $("msg").textContent = "Server error (" + r.status + ")"; return; }
+      $("msg").textContent = "";
+      render(await r.json());
+    } catch (e) {
+      $("msg").textContent = "Could not reach the server";
+    }
+  }
+
+  function render(rows) {
+    const list = $("list");
+    list.textContent = "";
+    if (!rows.length) {
+      const d = document.createElement("div");
+      d.className = "empty";
+      d.textContent = "No check-ins yet.";
+      list.appendChild(d);
+      return;
+    }
+    rows.forEach((row) => {
+      const item = document.createElement("div");
+      item.className = "item";
+      const left = document.createElement("div");
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = row.name || row.uid;
+      const meta = document.createElement("div");
+      meta.className = "muted";
+      meta.textContent = (row.name ? row.uid + "  ·  " : "") + fmt.format(new Date(row.occurred_at));
+      left.append(who, meta);
+      const badge = document.createElement("span");
+      badge.className = "badge " + row.event;
+      badge.textContent = labels[row.event] || row.event;
+      item.append(left, badge);
+      list.appendChild(item);
+    });
+  }
+
+  $("go").addEventListener("click", () => {
+    load();
+    clearInterval(timer);
+    timer = setInterval(load, 5000);
+  });
+  if ($("key").value) $("go").click();
+</script>
+</body>
+</html>

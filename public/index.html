@@ -13,18 +13,24 @@
   body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
   .wrap { max-width:760px; margin:0 auto; padding:16px; }
   h1 { font-size:1.3rem; margin:0 0 4px; }
+  h2 { font-size:1rem; margin:22px 0 8px; }
   .muted { color:var(--muted); font-size:.85rem; }
-  .bar { display:flex; gap:8px; margin:14px 0; }
+  .bar { display:flex; gap:8px; margin:14px 0 6px; }
   input { flex:1; min-width:0; font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
-  button { font:inherit; border:0; border-radius:8px; padding:8px 14px; background:var(--accent); color:#fff; cursor:pointer; }
-  .item { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  button { font:inherit; border:0; border-radius:8px; padding:8px 14px; background:var(--accent); color:#fff; cursor:pointer; white-space:nowrap; }
+  button.ghost { background:transparent; color:var(--bad); border:1px solid var(--line); }
+  .item { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:8px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
   .who { font-weight:600; }
+  .uid { font-family:ui-monospace,Consolas,monospace; }
   .badge { font-size:.78rem; font-weight:600; padding:2px 9px; border-radius:99px; white-space:nowrap; }
   .check_in { background:var(--okbg); color:var(--ok); }
   .return { background:var(--infobg); color:var(--info); }
   .denied { background:var(--badbg); color:var(--bad); }
-  .empty { color:var(--muted); text-align:center; padding:20px; }
-  #msg { min-height:1.2em; font-size:.9rem; color:var(--bad); }
+  .form { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .empty { color:var(--muted); text-align:center; padding:16px; }
+  #msg { min-height:1.2em; font-size:.9rem; }
 </style>
 </head>
 <body>
@@ -36,6 +42,24 @@
     <button id="go">Load</button>
   </div>
   <div id="msg" role="status"></div>
+
+  <h2>Add a card</h2>
+  <div class="item">
+    <div class="muted">Type the card ID, or tap the card on the reader and register it from the list below.</div>
+    <div class="form">
+      <input id="newUid" placeholder="Card ID (e.g. 04A1B2C3)" maxlength="20" style="flex:2 1 160px">
+      <input id="newName" placeholder="Name" maxlength="16" style="flex:1 1 110px">
+      <button id="addBtn">Register</button>
+    </div>
+  </div>
+
+  <h2>Waiting to be registered</h2>
+  <div id="waiting"></div>
+
+  <h2>Registered cards</h2>
+  <div id="cards"></div>
+
+  <h2>Recent activity</h2>
   <div id="list"></div>
 </div>
 <script>
@@ -46,57 +70,139 @@
     hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true,
   });
   let timer = null;
+  let lastKey = "";
 
   try { $("key").value = localStorage.getItem("dashKey") || ""; } catch (e) {}
 
-  async function load() {
+  function say(text, bad) {
+    const m = $("msg");
+    m.textContent = text;
+    m.style.color = bad ? "var(--bad)" : "var(--ok)";
+  }
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function headers() {
+    return { "x-dashboard-key": $("key").value, "content-type": "application/json" };
+  }
+
+  async function registerCard(uid, name) {
+    try {
+      const r = await fetch("/api/cards", { method: "POST", headers: headers(), body: JSON.stringify({ uid, name }) });
+      if (r.ok) { say("Registered " + (name || uid)); lastKey = ""; await load(true); return true; }
+      say(await r.text(), true);
+    } catch (e) { say("Could not reach the server", true); }
+    return false;
+  }
+  async function unregisterCard(uid) {
+    if (!confirm("Unregister this card? Use this when the card has been returned.")) return;
+    try {
+      const r = await fetch("/api/cards?uid=" + encodeURIComponent(uid), { method: "DELETE", headers: headers() });
+      if (r.ok) { say("Card unregistered"); lastKey = ""; await load(true); return; }
+      say(await r.text(), true);
+    } catch (e) { say("Could not reach the server", true); }
+  }
+
+  async function load(force) {
     const key = $("key").value;
     if (!key) return;
     try { localStorage.setItem("dashKey", key); } catch (e) {}
     try {
-      const r = await fetch("/api/checkins", { headers: { "x-dashboard-key": key } });
-      if (r.status === 401) { $("msg").textContent = "Wrong dashboard key"; return; }
-      if (!r.ok) { $("msg").textContent = "Server error (" + r.status + ")"; return; }
-      $("msg").textContent = "";
-      render(await r.json());
-    } catch (e) {
-      $("msg").textContent = "Could not reach the server";
-    }
+      const [rc, rl] = await Promise.all([
+        fetch("/api/cards", { headers: headers() }),
+        fetch("/api/checkins", { headers: headers() }),
+      ]);
+      if (rc.status === 401 || rl.status === 401) { say("Wrong dashboard key", true); return; }
+      if (!rc.ok || !rl.ok) { say("Server error (" + rc.status + "/" + rl.status + ")", true); return; }
+      const cards = await rc.json();
+      const rows = await rl.json();
+      const k = JSON.stringify([cards, rows]);
+      if (k === lastKey) return;
+      const a = document.activeElement;
+      if (!force && a && a.tagName === "INPUT" && a.id !== "key") return;
+      lastKey = k;
+      if ($("msg").style.color !== "var(--ok)") say("");
+      render(cards, rows);
+    } catch (e) { say("Could not reach the server", true); }
   }
 
-  function render(rows) {
-    const list = $("list");
+  function render(cards, rows) {
+    const registered = new Set(cards.map((c) => c.uid));
+
+    // Waiting to be registered: tapped but not registered
+    const waiting = $("waiting");
+    waiting.textContent = "";
+    const seen = new Set();
+    const pending = [];
+    rows.forEach((r) => {
+      if (r.event === "denied" && !registered.has(r.uid) && !seen.has(r.uid)) {
+        seen.add(r.uid);
+        pending.push(r);
+      }
+    });
+    if (!pending.length) waiting.appendChild(el("div", "item empty", "No unregistered cards waiting."));
+    pending.forEach((r) => {
+      const item = el("div", "item");
+      const top = el("div", "row");
+      const left = el("div");
+      left.appendChild(el("div", "who uid", r.uid));
+      left.appendChild(el("div", "muted", "Last tapped " + fmt.format(new Date(r.occurred_at))));
+      top.appendChild(left);
+      item.appendChild(top);
+      const f = el("div", "form");
+      const i = el("input"); i.type = "text"; i.placeholder = "Name"; i.maxLength = 16;
+      const b = el("button", null, "Register");
+      b.onclick = () => registerCard(r.uid, i.value.trim());
+      i.addEventListener("keydown", (e) => { if (e.key === "Enter") b.click(); });
+      f.append(i, b);
+      item.appendChild(f);
+      waiting.appendChild(item);
+    });
+
+    // Registered cards
+    const list = $("cards");
     list.textContent = "";
-    if (!rows.length) {
-      const d = document.createElement("div");
-      d.className = "empty";
-      d.textContent = "No check-ins yet.";
-      list.appendChild(d);
-      return;
-    }
-    rows.forEach((row) => {
-      const item = document.createElement("div");
-      item.className = "item";
-      const left = document.createElement("div");
-      const who = document.createElement("div");
-      who.className = "who";
-      who.textContent = row.name || row.uid;
-      const meta = document.createElement("div");
-      meta.className = "muted";
-      meta.textContent = (row.name ? row.uid + "  ·  " : "") + fmt.format(new Date(row.occurred_at));
-      left.append(who, meta);
-      const badge = document.createElement("span");
-      badge.className = "badge " + row.event;
-      badge.textContent = labels[row.event] || row.event;
-      item.append(left, badge);
+    if (!cards.length) list.appendChild(el("div", "item empty", "No cards registered yet."));
+    cards.forEach((c) => {
+      const item = el("div", "item row");
+      const left = el("div");
+      left.appendChild(el("div", "who", c.name || "(no name)"));
+      left.appendChild(el("div", "muted uid", c.uid));
+      item.appendChild(left);
+      const b = el("button", "ghost", "Unregister");
+      b.onclick = () => unregisterCard(c.uid);
+      item.appendChild(b);
       list.appendChild(item);
+    });
+
+    // Recent activity
+    const act = $("list");
+    act.textContent = "";
+    if (!rows.length) act.appendChild(el("div", "item empty", "No activity yet."));
+    rows.forEach((r) => {
+      const item = el("div", "item row");
+      const left = el("div");
+      left.appendChild(el("div", "who", r.name || r.uid));
+      left.appendChild(el("div", "muted", (r.name ? r.uid + "  \u00b7  " : "") + fmt.format(new Date(r.occurred_at))));
+      item.appendChild(left);
+      item.appendChild(el("span", "badge " + r.event, labels[r.event] || r.event));
+      act.appendChild(item);
     });
   }
 
   $("go").addEventListener("click", () => {
-    load();
+    lastKey = "";
+    load(true);
     clearInterval(timer);
-    timer = setInterval(load, 5000);
+    timer = setInterval(load, 4000);
+  });
+  $("addBtn").addEventListener("click", async () => {
+    const uid = $("newUid").value.trim().toUpperCase();
+    if (!uid) { say("Enter a card ID", true); return; }
+    if (await registerCard(uid, $("newName").value.trim())) { $("newUid").value = ""; $("newName").value = ""; }
   });
   if ($("key").value) $("go").click();
 </script>

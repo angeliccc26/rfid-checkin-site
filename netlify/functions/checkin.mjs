@@ -1,6 +1,8 @@
 import { pool } from "../lib/db.mjs";
 
 // The ESP32 posts here:  POST /api/checkin
+// When a card is RETURNED it is automatically unregistered, unless you set the
+// Netlify environment variable AUTO_UNREGISTER_ON_RETURN to "false".
 export default async (req) => {
   if (req.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });
@@ -40,7 +42,13 @@ export default async (req) => {
     [device, uid, name, event, deviceTimeOk ? epoch : null]
   );
 
-  return Response.json({ ok: true }, { status: 201 });
+  let unregistered = false;
+  if (event === "return" && process.env.AUTO_UNREGISTER_ON_RETURN !== "false") {
+    const r = await pool.query("DELETE FROM cards WHERE uid = $1", [uid]);
+    unregistered = r.rowCount > 0;
+  }
+
+  return Response.json({ ok: true, unregistered }, { status: 201 });
 };
 
 export const config = { path: "/api/checkin" };
